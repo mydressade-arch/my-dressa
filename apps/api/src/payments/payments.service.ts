@@ -59,6 +59,26 @@ export class PaymentsService {
     this.stripe = new Stripe(stripeKey, { apiVersion: '2023-10-16' });
   }
 
+  // Ephemeral Key für die mobile App (PaymentSheet). Legt bei Bedarf einen
+  // Stripe-Customer an und gibt customerId + Key zurück. Die apiVersion muss
+  // zur flutter_stripe-SDK passen (per Env STRIPE_MOBILE_API_VERSION steuerbar).
+  async createEphemeralKey(userId: string): Promise<{ customerId: string; ephemeralKey: string }> {
+    const buyer = await this.userRepo.findOne({ where: { id: userId } });
+    let customerId = buyer?.stripeCustomerId || undefined;
+    if (!customerId) {
+      const customer = await this.stripe.customers.create({
+        email: buyer?.email,
+        name: buyer ? `${buyer.firstName} ${buyer.lastName}`.trim() : undefined,
+        metadata: { userId },
+      });
+      customerId = customer.id;
+      await this.userRepo.update(userId, { stripeCustomerId: customerId });
+    }
+    const apiVersion = (this.config.get<string>('STRIPE_MOBILE_API_VERSION') || '2023-10-16') as any;
+    const key = await this.stripe.ephemeralKeys.create({ customer: customerId }, { apiVersion });
+    return { customerId, ephemeralKey: key.secret as string };
+  }
+
   async createPaymentIntent(orderId: string, userId: string) {
     const order = await this.orderRepo.findOne({
       where: { id: orderId, userId },
@@ -867,16 +887,25 @@ export class PaymentsService {
   async createMerchantStripeAccount(merchantId: string, email: string) {
     let account: Stripe.Account;
     try {
+      // Stripe lehnt das alte `type: 'express'` ab, wenn die Plattform als
+      // "losses collector" eingestellt ist. Deshalb der neue controller-Ansatz:
+      //   - stripe_dashboard.type: 'express' → gleiche Express-Erfahrung wie bisher
+      //   - losses.payments: 'stripe'        → Stripe trägt das Ausfallrisiko (Pflicht hier)
+      //   - fees.payer: 'application'         → Plattform trägt die Stripe-Gebühren
       account = await this.stripe.accounts.create({
-        type: 'express',
         country: 'DE',
         email,
+        controller: {
+          stripe_dashboard: { type: 'express' },
+          losses: { payments: 'stripe' },
+          fees: { payer: 'application' },
+        },
         capabilities: {
           card_payments: { requested: true },
           transfers: { requested: true },
         },
         business_profile: { mcc: '5691' },
-      });
+      } as any);
     } catch (e: any) {
       // Häufigster Fall: Stripe Connect ist im Stripe-Konto nicht aktiviert.
       this.logger.error(`Stripe-Konto-Erstellung fehlgeschlagen: ${e.message}`);

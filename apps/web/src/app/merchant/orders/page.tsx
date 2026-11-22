@@ -193,6 +193,24 @@ export default function MerchantOrdersPage() {
   const rentals   = orders.filter(o => o.type === 'rental')
   const displayed = tab === 'purchase' ? purchases : rentals
 
+  // Offene Aktionen je Bestellung (für die Benachrichtigungs-Badges an den Tabs):
+  // überfällig (rot), zu versenden / Rückgabe bestätigen (bernstein).
+  const orderAction = (o: any): 'overdue' | 'amber' | null => {
+    const r = o.rentals?.[0] || o.rental
+    if (r?.status === 'overdue') return 'overdue'
+    if (o.status === 'paid') return 'amber'
+    if (o.type === 'rental' && r && (r.customerConfirmedReturn || r.status === 'pending_return')
+        && o.status !== 'returned' && r.status !== 'returned') return 'amber'
+    return null
+  }
+  const tabAlerts = (list: any[]) => {
+    let red = 0, amber = 0
+    list.forEach(o => { const a = orderAction(o); if (a === 'overdue') red++; else if (a === 'amber') amber++ })
+    return { red, amber, total: red + amber }
+  }
+  const rentalAlerts   = tabAlerts(rentals)
+  const purchaseAlerts = tabAlerts(purchases)
+
   return (
     <div>
       <h1 style={{ fontFamily:"'Playfair Display', serif", fontSize:28, fontWeight:700, marginBottom:4 }}>{t('Bestellungen','Orders')}</h1>
@@ -207,10 +225,22 @@ export default function MerchantOrdersPage() {
 
       {/* Tabs */}
       <div style={{ display:'flex', borderBottom:'1px solid #c4c7c7', marginBottom:24 }}>
-        {([['rental',t(t('Mieten', 'Rentals'), 'Rentals'), rentals.length], ['purchase',t(t('Käufe', 'Purchases'), 'Purchases'), purchases.length]] as const).map(([t, label, count]) => (
-          <button key={t} onClick={() => setTab(t)}
-            style={{ padding:'10px 20px', fontSize:12, fontWeight:600, textTransform:'uppercase', letterSpacing:'0.08em', background:'none', border:'none', cursor:'pointer', borderBottom:`2px solid ${tab===t?'#1c1b1b':'transparent'}`, color:tab===t?'#1c1b1b':'#5e5e5b', marginBottom:-1 }}>
-            {label} <span style={{ marginLeft:4, fontSize:10, background:'#f1edec', padding:'1px 6px', borderRadius:8 }}>{count}</span>
+        {([
+          ['rental',   t('Mieten','Rentals'),   rentals.length,   rentalAlerts],
+          ['purchase', t('Käufe','Purchases'),   purchases.length, purchaseAlerts],
+        ] as const).map(([id, label, count, alerts]) => (
+          <button key={id} onClick={() => setTab(id)}
+            style={{ display:'flex', alignItems:'center', gap:6, padding:'10px 20px', fontSize:12, fontWeight:600, textTransform:'uppercase', letterSpacing:'0.08em', background:'none', border:'none', cursor:'pointer', borderBottom:`2px solid ${tab===id?'#1c1b1b':'transparent'}`, color:tab===id?'#1c1b1b':'#5e5e5b', marginBottom:-1 }}>
+            {label}
+            <span style={{ fontSize:10, background:'#f1edec', color:'#5e5e5b', padding:'1px 6px', borderRadius:8 }}>{count}</span>
+            {alerts.total > 0 && (
+              <span title={t(`${alerts.total} Vorgänge zu bearbeiten`, `${alerts.total} actions to handle`)}
+                style={{ display:'inline-flex', alignItems:'center', gap:4, fontSize:10, fontWeight:700, color:'#fff', padding:'2px 8px', borderRadius:8,
+                  background: alerts.red > 0 ? '#ba1a1a' : '#b9791a' }}>
+                <span style={{ width:6, height:6, borderRadius:'50%', background:'#fff', display:'inline-block' }} />
+                {alerts.total} {t('Neu','New')}
+              </span>
+            )}
           </button>
         ))}
       </div>

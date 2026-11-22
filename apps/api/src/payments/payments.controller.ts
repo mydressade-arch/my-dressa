@@ -27,6 +27,16 @@ export class PaymentsController {
     return this.paymentsService.createPaymentIntent(dto.orderId, user.id);
   }
 
+  // Für die mobile App (flutter_stripe PaymentSheet): stellt sicher, dass der
+  // Nutzer einen Stripe-Customer hat, und liefert einen Ephemeral Key. Damit
+  // kann die PaymentSheet die Karte am Customer anzeigen/speichern (nötig, weil
+  // der Miet-PaymentIntent einen Customer gesetzt hat).
+  @Post('ephemeral-key')
+  @ApiOperation({ summary: 'Stripe Ephemeral Key für die mobile App' })
+  createEphemeralKey(@CurrentUser() user: User) {
+    return this.paymentsService.createEphemeralKey(user.id);
+  }
+
   @Post('merchant/stripe-account')
   @UseGuards(RolesGuard)
   @Roles(UserRole.MERCHANT, UserRole.ADMIN)
