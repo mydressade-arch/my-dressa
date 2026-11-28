@@ -21,6 +21,7 @@ export default function AdminMerchantDetailPage() {
   const { id } = useParams<{ id: string }>()
   const router  = useRouter()
   const [data, setData]     = useState<any>(null)
+  const [bank, setBank]     = useState<any>(null)
   const [loading, setLoading] = useState(true)
   const [tab, setTab]         = useState<'products'|'orders'>('products')
   const [paying, setPaying]   = useState(false)
@@ -35,6 +36,10 @@ export default function AdminMerchantDetailPage() {
       })
       .catch(() => router.push('/admin/merchants'))
       .finally(() => setLoading(false))
+    // Bankdaten des Händlers (nur Admin) — separat, Fehler ignorieren.
+    api.get(`/bank/admin/${id}`)
+      .then(({ data }: any) => setBank(data))
+      .catch(() => setBank(null))
   }
 
   useEffect(() => { load() }, [id])
@@ -134,6 +139,42 @@ export default function AdminMerchantDetailPage() {
             {msg}
           </div>
         )}
+
+        {/* Bankverbindung des Händlers (für manuelle Überweisung) */}
+        <div style={{ marginTop:20, paddingTop:20, borderTop:'1px solid #f1edec' }}>
+          <p style={{ fontSize:11, fontWeight:600, textTransform:'uppercase', letterSpacing:'0.1em', color:'#9e9e9b', marginBottom:10, display:'flex', alignItems:'center', gap:6 }}>
+            <Icon name="account_balance" style={{ fontSize:15 }} />
+            {t('Bankverbindung', 'Bank account')}
+          </p>
+          {bank?.hasBank ? (
+            <div style={{ display:'flex', flexWrap:'wrap', gap:'8px 32px', fontSize:13 }}>
+              <div>
+                <span style={{ color:'#9e9e9b' }}>{t('Kontoinhaber','Account holder')}: </span>
+                <span style={{ fontWeight:600 }}>{bank.accountName || '—'}</span>
+              </div>
+              <div>
+                <span style={{ color:'#9e9e9b' }}>IBAN: </span>
+                <span style={{ fontWeight:600, fontFamily:'monospace' }}>{bank.iban || bank.ibanMasked || '—'}</span>
+              </div>
+              {bank.bic && (
+                <div>
+                  <span style={{ color:'#9e9e9b' }}>BIC: </span>
+                  <span style={{ fontWeight:600, fontFamily:'monospace' }}>{bank.bic}</span>
+                </div>
+              )}
+              {bank.bankName && (
+                <div>
+                  <span style={{ color:'#9e9e9b' }}>{t('Bank','Bank')}: </span>
+                  <span style={{ fontWeight:600 }}>{bank.bankName}</span>
+                </div>
+              )}
+            </div>
+          ) : (
+            <p style={{ fontSize:13, color:'#9e9e9b' }}>
+              {t('Keine Bankverbindung hinterlegt', 'No bank account on file')}
+            </p>
+          )}
+        </div>
       </div>
 
       {/* Tabs */}
@@ -220,7 +261,19 @@ export default function AdminMerchantDetailPage() {
                   const s = STATUS_STYLE[o.status] || { bg:'#f1edec', color:'#5e5e5b' }
                   return (
                     <tr key={o.id} style={{ borderBottom:'1px solid #f1edec' }}>
-                      <td style={{ padding:'12px 16px', fontWeight:500 }}>{o.product_title || '—'}</td>
+                      <td style={{ padding:'12px 16px' }}>
+                        <div onClick={() => o.product_id && router.push(`/products/${o.product_id}`)}
+                          style={{ display:'flex', alignItems:'center', gap:10, cursor:o.product_id?'pointer':'default' }}>
+                          {o.product_image ? (
+                            <img src={o.product_image} alt="" style={{ width:40, height:50, objectFit:'cover', flexShrink:0, border:'1px solid #e8e3e1' }} />
+                          ) : (
+                            <div style={{ width:40, height:50, background:'#f1edec', flexShrink:0, display:'flex', alignItems:'center', justifyContent:'center' }}>
+                              <Icon name="checkroom" style={{ fontSize:18, color:'#c4c7c7' }} />
+                            </div>
+                          )}
+                          <span style={{ fontWeight:500, textDecoration:o.product_id?'underline':'none', textUnderlineOffset:2 }}>{o.product_title || '—'}</span>
+                        </div>
+                      </td>
                       <td style={{ padding:'12px 16px', color:'#5e5e5b', textTransform:'uppercase', fontSize:11 }}>{o.type}</td>
                       <td style={{ padding:'12px 16px' }}>
                         <span style={{ fontSize:10, fontWeight:600, textTransform:'uppercase', padding:'2px 8px', background:s.bg, color:s.color }}>

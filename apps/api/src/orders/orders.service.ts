@@ -565,6 +565,12 @@ export class OrdersService {
       [order.id],
     );
     await this.rentalRepo.delete({ orderId: order.id });
+    // An der Bestellung hängt außerdem die DSGVO-Einwilligung (legal_consents).
+    // Deren FK blockiert sonst das Löschen der Order — darum vorher entfernen.
+    await this.rentalRepo.manager.query(
+      'DELETE FROM legal_consents WHERE order_id = $1',
+      [order.id],
+    );
     await this.orderRepo.delete({ id: order.id });
   }
 }

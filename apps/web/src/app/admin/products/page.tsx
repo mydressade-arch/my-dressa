@@ -21,9 +21,18 @@ export default function AdminProductsPage() {
 
   useEffect(() => { load(page) }, [page])
 
+  const [busyId, setBusyId] = useState<string | null>(null)
+
   const suspend = async (id: string) => {
-    await api.post(`/admin/products/${id}/suspend`)
-    load(page)
+    setBusyId(id)
+    try { await api.post(`/admin/products/${id}/suspend`); load(page) }
+    finally { setBusyId(null) }
+  }
+
+  const unsuspend = async (id: string) => {
+    setBusyId(id)
+    try { await api.post(`/admin/products/${id}/unsuspend`); load(page) }
+    finally { setBusyId(null) }
   }
 
   return (
@@ -74,12 +83,17 @@ export default function AdminProductsPage() {
                     <td className="px-5 py-4">
                       <div className="flex gap-3">
                         <Link href={`/products/${p.id}`} className="text-xs font-semibold uppercase tracking-widest text-secondary hover:text-primary">
-                          View
+                          {t('Ansehen','View')}
                         </Link>
-                        {p.status !== 'suspended' && (
-                          <button onClick={() => suspend(p.id)}
-                            className="text-xs font-semibold uppercase tracking-widest text-error hover:underline">
-                            Suspend
+                        {p.status === 'suspended' ? (
+                          <button onClick={() => unsuspend(p.id)} disabled={busyId===p.id}
+                            className="text-xs font-semibold uppercase tracking-widest text-emerald-deep hover:underline disabled:opacity-50">
+                            {t('Entsperren','Unsuspend')}
+                          </button>
+                        ) : (
+                          <button onClick={() => suspend(p.id)} disabled={busyId===p.id}
+                            className="text-xs font-semibold uppercase tracking-widest text-error hover:underline disabled:opacity-50">
+                            {t('Sperren','Suspend')}
                           </button>
                         )}
                       </div>

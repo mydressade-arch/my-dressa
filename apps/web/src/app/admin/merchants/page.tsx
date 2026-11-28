@@ -155,7 +155,7 @@ export default function AdminMerchantsPage() {
               </div>
             ) : (
               <div style={{ textAlign:'center', padding:'32px 0', color:'#5e5e5b' }}>
-                <Icon name="account_balance" style={{ fontSize:36, display:'inline-block', marginBottom:8, color:'#c4c7c7' }} />
+                <Icon name="account_balance" style={{ fontSize:36, display:'block', margin:'0 auto 8px', color:'#c4c7c7' }} />
                 <p style={{ fontSize:13 }}>{t('Keine Bankverbindung hinterlegt','No bank account on file')}</p>
                 <p style={{ fontSize:12, color:'#9e9e9b', marginTop:4 }}>{t('Händler muss IBAN unter Händler → Bankverbindung eingeben','Merchant must enter IBAN under Merchant → Bank account')}</p>
               </div>

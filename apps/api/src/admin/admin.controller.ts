@@ -77,6 +77,12 @@ export class AdminController {
     return this.adminService.suspendProduct(id);
   }
 
+  @Post('products/:id/unsuspend')
+  @ApiOperation({ summary: 'Produkt entsperren' })
+  unsuspendProduct(@Param('id', ParseUUIDPipe) id: string) {
+    return this.adminService.unsuspendProduct(id);
+  }
+
   @Get('merchants/stripe-status')
   @ApiOperation({ summary: '[Admin] Stripe Status aller Händler' })
   merchantsStripeStatus() {

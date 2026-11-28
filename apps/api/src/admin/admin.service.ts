@@ -68,6 +68,12 @@ export class AdminService {
     return { message: 'Produkt gesperrt' };
   }
 
+  /// Gesperrtes Produkt wieder freigeben (zurück auf ACTIVE).
+  async unsuspendProduct(productId: string) {
+    await this.productRepo.update(productId, { status: ProductStatus.ACTIVE });
+    return { message: 'Produkt entsperrt' };
+  }
+
   async getAllProducts(page = 1, limit = 20) {
     const [products, total] = await this.productRepo.findAndCount({
       relations: ['merchant', 'images'],
@@ -340,7 +346,10 @@ export class AdminService {
     if (!merchant) throw new Error('Händler nicht gefunden');
 
     const orders = await this.orderRepo.query(`
-      SELECT o.*, pv.size, pv.color, p.title as product_title
+      SELECT o.*, pv.size, pv.color, p.title as product_title, p.id as product_id,
+        (SELECT pi.url FROM product_images pi
+           WHERE pi.product_id = p.id
+           ORDER BY pi.sort_order ASC LIMIT 1) as product_image
       FROM orders o
       LEFT JOIN product_variants pv ON pv.id = o.product_variant_id
       LEFT JOIN products p ON p.id = pv.product_id

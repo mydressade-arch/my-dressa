@@ -43,19 +43,6 @@ export class DamageReportsService {
     });
     if (!rental) throw new NotFoundException('Miete nicht gefunden');
 
-    // Doppelmeldungen verhindern: Es gibt nur EINE Kaution pro Miete. Besteht
-    // bereits eine offene Meldung für diese Miete, keine zweite anlegen —
-    // sonst bliebe die zweite „offen" hängen, nachdem die erste die Kaution
-    // bereits entschieden hat.
-    const existingOpen = await this.reportRepo.findOne({
-      where: { rentalId: dto.rentalId, status: In([DamageReportStatus.OPEN, DamageReportStatus.REVIEWING]) },
-    });
-    if (existingOpen) {
-      throw new BadRequestException(
-        'Für diese Miete besteht bereits eine offene Schadensmeldung. Bitte warte, bis der Admin sie bearbeitet hat.',
-      );
-    }
-
     // Es gibt nur EINE Kaution pro Miete. Wurde sie bereits entschieden
     // (freigegeben oder einbehalten), ist der Vorgang abgeschlossen — eine
     // erneute Schadensmeldung/Erstattungsforderung ist dann nicht mehr möglich.
@@ -70,12 +57,36 @@ export class DamageReportsService {
       );
     }
 
+    // Fotos hochladen (falls mitgeschickt).
     const photoUrls: string[] = [];
     if (dto.photos?.length) {
       for (const photo of dto.photos) {
         const url = await this.storageService.uploadProductImage(photo, `damages/${dto.reportedBy}`);
         photoUrls.push(url);
       }
+    }
+
+    // Besteht für diese Miete bereits eine OFFENE Meldung (z. B. automatisch
+    // beim „Erhalt bestätigen" angelegt), wird KEINE zweite erstellt — stattdessen
+    // werden Fotos/Details ERGÄNZT. So kann der Client (Web wie App) nach dem
+    // Confirm problemlos noch Beweisfotos nachreichen, ohne an einer Dedup-Sperre
+    // zu scheitern.
+    const existingOpen = await this.reportRepo.findOne({
+      where: { rentalId: dto.rentalId, status: In([DamageReportStatus.OPEN, DamageReportStatus.REVIEWING]) },
+    });
+    if (existingOpen) {
+      const merged = [...(existingOpen.photoUrls ?? []), ...photoUrls];
+      const hasDesc = (existingOpen.description ?? '').trim().length > 0;
+      await this.reportRepo.update(existingOpen.id, {
+        photoUrls: merged,
+        // Bestehende (meist aussagekräftige) Beschreibung behalten; nur füllen,
+        // wenn sie leer war.
+        description: hasDesc ? existingOpen.description : dto.description,
+      });
+      if (merged.length) {
+        await this.rentalRepo.update(dto.rentalId, { damagePhotoUrls: merged });
+      }
+      return (await this.reportRepo.findOne({ where: { id: existingOpen.id } }))!;
     }
 
     if (photoUrls.length) {
@@ -424,7 +435,13 @@ export class DamageReportsService {
     // Guthaben gutschreiben, damit der Betrag in der Auszahlungsliste auftaucht
     // und der Admin ihn manuell überweisen kann — klar als Schadensersatz
     // gekennzeichnet (kind='damage_compensation', 0 % Plattformgebühr).
-    if (moneyCollected && retained > 0 && !transferId) {
+    // Gutschrift auch, wenn die Kaution OHNE Stripe-Hold behandelt wird
+    // (manuell/offline, z. B. in der Testumgebung) — dann gibt es keinen
+    // Capture, aber der Händler soll den Betrag trotzdem im Guthaben sehen.
+    // Produktions-Sicherung bleibt: Existiert ein Hold, der NICHT eingezogen
+    // werden konnte, wird NICHT gutgeschrieben (kein Geld-Leck).
+    const depositOutsideStripe = !deposit?.stripeHoldId;
+    if (retained > 0 && !transferId && (moneyCollected || depositOutsideStripe)) {
       try {
         const r = await this.rentalRepo.findOne({
           where: { id: report.rentalId },

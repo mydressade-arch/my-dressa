@@ -1,6 +1,12 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import {
+  Injectable,
+  NotFoundException,
+  BadRequestException,
+} from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
+import { randomUUID } from 'crypto';
+import * as bcrypt from 'bcrypt';
 import { User } from './user.entity';
 import { MerchantProfile } from './merchant-profile.entity';
 
@@ -47,7 +53,8 @@ export class UsersService {
     const user = await this.userRepo.findOne({
       where: { email: email.trim().toLowerCase() },
     });
-    if (!user) throw new NotFoundException('Kein Nutzer mit dieser E-Mail gefunden');
+    if (!user)
+      throw new NotFoundException('Kein Nutzer mit dieser E-Mail gefunden');
     return {
       id: user.id,
       email: user.email,
@@ -62,13 +69,19 @@ export class UsersService {
     const user = await this.userRepo.findOne({
       where: { email: email.trim().toLowerCase() },
     });
-    if (!user) throw new NotFoundException('Kein Nutzer mit dieser E-Mail gefunden');
+    if (!user)
+      throw new NotFoundException('Kein Nutzer mit dieser E-Mail gefunden');
     if ((user as any).isVerified) {
-      return { alreadyVerified: true, message: 'Nutzer ist bereits verifiziert' };
+      return {
+        alreadyVerified: true,
+        message: 'Nutzer ist bereits verifiziert',
+      };
     }
     const { randomBytes } = await import('crypto');
     const token = randomBytes(32).toString('hex');
-    await this.userRepo.update(user.id, { emailVerificationToken: token } as any);
+    await this.userRepo.update(user.id, {
+      emailVerificationToken: token,
+    } as any);
     return {
       alreadyVerified: false,
       email: user.email,
@@ -83,11 +96,48 @@ export class UsersService {
     const user = await this.userRepo.findOne({
       where: { email: email.trim().toLowerCase() },
     });
-    if (!user) throw new NotFoundException('Kein Nutzer mit dieser E-Mail gefunden');
+    if (!user)
+      throw new NotFoundException('Kein Nutzer mit dieser E-Mail gefunden');
     await this.userRepo.update(user.id, {
       isVerified: true,
       emailVerificationToken: null,
     } as any);
-    return { success: true, message: `${user.email} wurde manuell verifiziert` };
+    return {
+      success: true,
+      message: `${user.email} wurde manuell verifiziert`,
+    };
+  }
+
+  // ─────────────────────────────────────────────────────────────
+  //  Konto-Löschung durch den Nutzer selbst (App-Store-Pflicht).
+  //  Wir anonymisieren + deaktivieren: personenbezogene Daten werden
+  //  entfernt, Login wird unmöglich. Bestell-/Miet-Historie bleibt
+  //   anonymisiert für Buchhaltung/laufende Rückgaben erhalten.
+  // ─────────────────────────────────────────────────────────────
+  async deleteOwnAccount(userId: string, password?: string) {
+    const user = await this.userRepo.findOne({ where: { id: userId } });
+    if (!user) throw new NotFoundException('User nicht gefunden');
+
+    // Passwort bestätigen (Schutz vor unbefugter/versehentlicher Löschung).
+    if (password && password.length > 0) {
+      const ok = await bcrypt.compare(password, user.passwordHash);
+      if (!ok) throw new BadRequestException('Passwort ist falsch');
+    }
+
+    const randomPw = await bcrypt.hash(randomUUID(), 10);
+    await this.userRepo.update(userId, (<Partial<User>>{
+      email: `deleted_${user.id}@deleted.invalid`,
+      firstName: 'Gelöscht',
+      lastName: 'Nutzer',
+      phone: '',
+      isActive: false,
+      twoFaEnabled: false,
+      twoFaSecret: null,
+      emailVerificationToken: null,
+      refreshTokenHash: null,
+      passwordHash: randomPw,
+    }) as any);
+
+    return { message: 'Konto gelöscht' };
   }
 }

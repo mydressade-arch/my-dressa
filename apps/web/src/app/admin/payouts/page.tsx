@@ -124,7 +124,7 @@ export default function AdminPayoutsPage() {
         </div>
       ) : payouts.length === 0 ? (
         <div style={{ textAlign:'center', padding:'64px 0', border:'1px solid #c4c7c7', color:'#5e5e5b' }}>
-          <Icon name="payments" style={{ fontSize:'clamp(24px,3vw,40px)', display:'inline-block', marginBottom:12, color:'#c4c7c7' }} />
+          <Icon name="payments" style={{ fontSize:'clamp(24px,3vw,40px)', display:'block', margin:'0 auto 12px', color:'#c4c7c7' }} />
           {tab === 'pending' ? t('Keine offenen Auszahlungsanfragen','No open payout requests') : t('Keine Auszahlungen vorhanden','No payouts')}
         </div>
       ) : (

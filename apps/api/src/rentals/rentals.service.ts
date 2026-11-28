@@ -19,6 +19,8 @@ import { MerchantProfile } from '../users/merchant-profile.entity';
 import { PaymentsService } from '../payments/payments.service';
 import { SettingsService } from '../settings/settings.service';
 import { RentalExtension, ExtensionStatus } from './rental-extension.entity';
+import { DamageReportsService } from './damage-reports.service';
+import { DamageSeverity } from './damage-report.entity';
 
 // Geschäftsregeln — zentral definiert
 const RULES = {
@@ -55,6 +57,7 @@ export class RentalsService {
     private readonly settingsService: SettingsService,
     @InjectRepository(RentalExtension)
     private readonly extensionRepo: Repository<RentalExtension>,
+    private readonly damageReports: DamageReportsService,
   ) {}
 
   // ─── AVAILABILITY CHECK (öffentlich) ────────────────────────
@@ -223,6 +226,26 @@ export class RentalsService {
       // den Termin so nach spätestens 20 Min automatisch frei.
       const PENDING_WINDOW_MIN = 20;
       const pendingCutoff = new Date(Date.now() - PENDING_WINDOW_MIN * 60 * 1000);
+
+      // Eigene unbezahlte PENDING-Reste für DIESELBE Variante zuerst aufräumen.
+      // Ein abgebrochener Zahlversuch desselben Nutzers darf die erneute
+      // Buchung nicht blockieren — weder über die Konflikt-Prüfung noch über
+      // den DB-Overlap-Schutz (23P01). Fremde laufende Checkouts bleiben über
+      // das 20-Min-Fenster weiterhin geschützt. Erst eine BEZAHLTE Miete macht
+      // den Zeitraum dauerhaft belegt.
+      const ownStale = await manager.getRepository(Rental).find({
+        where: { productVariantId: dto.productVariantId, status: RentalStatus.PENDING },
+        relations: ['order'],
+      });
+      for (const r of ownStale) {
+        if (!r.order || r.order.userId !== userId || r.order.status !== OrderStatus.PENDING) {
+          continue;
+        }
+        await manager.query('DELETE FROM deposits WHERE rental_id = $1', [r.id]);
+        await manager.getRepository(Rental).delete({ id: r.id });
+        await manager.query('DELETE FROM legal_consents WHERE order_id = $1', [r.orderId]);
+        await manager.getRepository(Order).delete({ id: r.orderId });
+      }
 
       const conflicts = await manager
         .getRepository(Rental)
@@ -583,7 +606,39 @@ export class RentalsService {
         merchantConfirmedAt: new Date(),
         returnCondition: condition,
       });
-      // Schadensmeldung anlegen (falls Service verfügbar)
+
+      // WICHTIG: Schadensmeldung WIRKLICH anlegen, sonst sieht der Admin im
+      // Schaden-Center nichts und kann die Kaution nicht entscheiden.
+      const severity =
+        condition === 'lost'
+          ? DamageSeverity.LOST
+          : condition === 'late'
+            ? DamageSeverity.LATE
+            : DamageSeverity.MODERATE; // "damaged" → sichtbarer Schaden
+      const descriptions: Record<string, string> = {
+        damaged: 'Händler meldet bei Rückgabe: Artikel beschädigt.',
+        lost: 'Händler meldet: Artikel nicht zurückgekommen (verloren).',
+        late: 'Händler meldet: verspätete Rückgabe.',
+      };
+      const description = (notes && notes.trim().length > 0)
+        ? `${descriptions[condition]} ${notes.trim()}`
+        : descriptions[condition];
+
+      try {
+        await this.damageReports.createReport({
+          rentalId,
+          reportedBy: resolvedMerchantId,
+          description,
+          severity,
+        });
+      } catch (e: any) {
+        // Doppelmeldung / Kaution bereits entschieden → nur loggen, der
+        // Rückgabe-Status oben bleibt gesetzt.
+        this.logger.warn(
+          `Schadensmeldung für Rental ${rentalId} nicht angelegt: ${e?.message}`,
+        );
+      }
+
       this.logger.log(
         `Händler meldet Problem (${condition}) für Rental ${rentalId} → Admin-Review`,
       );
@@ -696,20 +751,136 @@ export class RentalsService {
     // Gebühr pro Option: anteilig zum Mietpreis, OHNE Versandkosten
     const basePrice = Number(product.rentalPrice);
     const baseDays = Number(product.rentalDurationDays) || 1;
-    const options = durations.map((days) => ({
+
+    // Bis zu welchem Datum ist der Artikel nach dem aktuellen Mietende noch
+    // frei? Das ist der Start der nächsten Buchung desselben Varianten-Artikels
+    // (daterange [start,end): eine Miete, die GENAU am nächsten Start endet,
+    // kollidiert nicht). Gibt es keine Folgebuchung → unbegrenzt.
+    const prevEnd = new Date(rental.endDate);
+    const nextStart = await this._nextBookingStart(
+      rental.productVariantId,
+      rental.id,
+      this._dateStr(rental.endDate),
+    );
+    const msPerDay = 86400000;
+    const maxExtraDays = nextStart
+      ? Math.round((nextStart.getTime() - prevEnd.getTime()) / msPerDay)
+      : null;
+
+    // Direkt im Anschluss schon vergeben → keine Verlängerung möglich.
+    if (maxExtraDays !== null && maxExtraDays <= 0) {
+      return {
+        canExtend: false,
+        reason:
+          'Verlängerung nicht möglich — der Artikel ist direkt im Anschluss bereits anderweitig gebucht.',
+      };
+    }
+
+    const feeFor = (days: number) =>
+      Math.round((basePrice / baseDays) * days * 100) / 100;
+    const mkOpt = (days: number, isPartial = false) => ({
       extraDays: days,
-      // Tagespreis × zusätzliche Tage (kaufmännisch gerundet, kein Versand!)
-      fee: Math.round((basePrice / baseDays) * days * 100) / 100,
-    }));
+      fee: feeFor(days),
+      newEndDate: addDays(prevEnd, days).toISOString().split('T')[0],
+      isPartial,
+    });
+
+    // Konfigurierte Dauern, die vollständig passen …
+    const fitting =
+      maxExtraDays === null ? durations : durations.filter((d) => d <= maxExtraDays);
+    let options = fitting.map((d) => mkOpt(d));
+
+    // … plus eine TEIL-Verlängerung bis zum letzten freien Tag, wenn eine
+    // Folgebuchung den Zeitraum begrenzt und diese Dauer nicht schon dabei ist.
+    if (maxExtraDays !== null && !durations.includes(maxExtraDays)) {
+      options.push(mkOpt(maxExtraDays, true));
+    }
+
+    // Nach Dauer sortieren und doppelte Dauern entfernen.
+    const seen = new Set<number>();
+    options = options
+      .filter((o) => {
+        if (seen.has(o.extraDays)) return false;
+        seen.add(o.extraDays);
+        return true;
+      })
+      .sort((a, b) => a.extraDays - b.extraDays);
+
+    if (options.length === 0) {
+      return {
+        canExtend: false,
+        reason:
+          'Verlängerung nicht möglich — der Artikel ist direkt im Anschluss bereits anderweitig gebucht.',
+      };
+    }
 
     return {
       canExtend: true,
       currentEndDate: rental.endDate,
+      // Spätestes mögliches Rückgabedatum (Tag vor der nächsten Buchung bzw.
+      // offen, wenn nichts folgt) — damit der Kunde weiß, bis wann er maximal
+      // weitermieten darf.
+      latestEndDate:
+        nextStart ? nextStart.toISOString().split('T')[0] : null,
       extensionsUsed: used,
       maxExtensions,
       options,
       note: 'Die Verlängerungsgebühr enthält keine Versandkosten.',
     };
+  }
+
+  /// Startdatum der nächsten Buchung desselben Varianten-Artikels ab dem
+  /// aktuellen Mietende (oder null, wenn keine folgt). Die eigene Miete wird
+  /// ausgenommen, stornierte/zurückgegebene zählen nicht.
+  private async _nextBookingStart(
+    variantId: string,
+    selfRentalId: string,
+    fromStr: string,
+  ): Promise<Date | null> {
+    const row = await this.rentalRepo
+      .createQueryBuilder('r')
+      .innerJoin('r.order', 'o')
+      .select('MIN(r.start_date)', 'minStart')
+      .where('r.product_variant_id = :variantId', { variantId })
+      .andWhere('r.id != :selfId', { selfId: selfRentalId })
+      .andWhere('r.status NOT IN (:...excluded)', {
+        excluded: [RentalStatus.CANCELLED, RentalStatus.RETURNED],
+      })
+      .andWhere('o.status != :ocancelled', { ocancelled: OrderStatus.CANCELLED })
+      .andWhere('r.start_date >= :fromStr', { fromStr })
+      .getRawOne();
+    return row?.minStart ? new Date(row.minStart) : null;
+  }
+
+  /// Datums-String (YYYY-MM-DD) aus einem Date/String robust ableiten.
+  private _dateStr(d: any): string {
+    if (typeof d === 'string') return d.split('T')[0];
+    return new Date(d).toISOString().split('T')[0];
+  }
+
+  /// Prüft, ob der Zeitraum [fromStr, toStr) mit einer ANDEREN laufenden/
+  /// künftigen Buchung desselben Varianten-Artikels kollidiert. Die Miete, die
+  /// verlängert wird (selfRentalId), wird ausgenommen.
+  private async _extensionWouldOverlap(
+    variantId: string,
+    selfRentalId: string,
+    fromStr: string,
+    toStr: string,
+  ): Promise<boolean> {
+    const rows = await this.rentalRepo
+      .createQueryBuilder('r')
+      .innerJoin('r.order', 'o')
+      .select('r.id')
+      .where('r.product_variant_id = :variantId', { variantId })
+      .andWhere('r.id != :selfId', { selfId: selfRentalId })
+      .andWhere('r.status NOT IN (:...excluded)', {
+        excluded: [RentalStatus.CANCELLED, RentalStatus.RETURNED],
+      })
+      .andWhere('o.status != :ocancelled', { ocancelled: OrderStatus.CANCELLED })
+      .andWhere('r.start_date < :endDate', { endDate: toStr })
+      .andWhere('r.end_date > :startDate', { startDate: fromStr })
+      .getMany();
+    return rows.length > 0;
   }
 
   /// Legt eine Verlängerung an (unbezahlt). Der Client bezahlt danach über
@@ -734,6 +905,21 @@ export class RentalsService {
     const prevEnd = new Date(rental.endDate);
     const newEnd = addDays(prevEnd, extraDays);
     const newEndStr = newEnd.toISOString().split('T')[0];
+
+    // Letzte Prüfung vor der Zahlung: Ist der verlängerte Zeitraum wirklich
+    // frei? Sonst würde der Kunde zahlen und der Webhook an der Overlap-Sperre
+    // scheitern (23P01). Lieber hier sauber ablehnen.
+    const blocked = await this._extensionWouldOverlap(
+      rental.productVariantId,
+      rental.id,
+      this._dateStr(rental.endDate),
+      newEndStr,
+    );
+    if (blocked) {
+      throw new ConflictException(
+        'Verlängerung nicht möglich — der Artikel ist in diesem Zeitraum bereits gebucht.',
+      );
+    }
 
     return this.dataSource.transaction(async (manager) => {
       // Order für die Verlängerungsgebühr (KEINE Versandkosten!)
