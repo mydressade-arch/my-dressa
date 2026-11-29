@@ -53,8 +53,7 @@ export class UsersService {
     const user = await this.userRepo.findOne({
       where: { email: email.trim().toLowerCase() },
     });
-    if (!user)
-      throw new NotFoundException('Kein Nutzer mit dieser E-Mail gefunden');
+    if (!user) throw new NotFoundException('Kein Nutzer mit dieser E-Mail gefunden');
     return {
       id: user.id,
       email: user.email,
@@ -69,19 +68,13 @@ export class UsersService {
     const user = await this.userRepo.findOne({
       where: { email: email.trim().toLowerCase() },
     });
-    if (!user)
-      throw new NotFoundException('Kein Nutzer mit dieser E-Mail gefunden');
+    if (!user) throw new NotFoundException('Kein Nutzer mit dieser E-Mail gefunden');
     if ((user as any).isVerified) {
-      return {
-        alreadyVerified: true,
-        message: 'Nutzer ist bereits verifiziert',
-      };
+      return { alreadyVerified: true, message: 'Nutzer ist bereits verifiziert' };
     }
     const { randomBytes } = await import('crypto');
     const token = randomBytes(32).toString('hex');
-    await this.userRepo.update(user.id, {
-      emailVerificationToken: token,
-    } as any);
+    await this.userRepo.update(user.id, { emailVerificationToken: token } as any);
     return {
       alreadyVerified: false,
       email: user.email,
@@ -96,16 +89,12 @@ export class UsersService {
     const user = await this.userRepo.findOne({
       where: { email: email.trim().toLowerCase() },
     });
-    if (!user)
-      throw new NotFoundException('Kein Nutzer mit dieser E-Mail gefunden');
+    if (!user) throw new NotFoundException('Kein Nutzer mit dieser E-Mail gefunden');
     await this.userRepo.update(user.id, {
       isVerified: true,
       emailVerificationToken: null,
     } as any);
-    return {
-      success: true,
-      message: `${user.email} wurde manuell verifiziert`,
-    };
+    return { success: true, message: `${user.email} wurde manuell verifiziert` };
   }
 
   // ─────────────────────────────────────────────────────────────
@@ -125,7 +114,7 @@ export class UsersService {
     }
 
     const randomPw = await bcrypt.hash(randomUUID(), 10);
-    await this.userRepo.update(userId, (<Partial<User>>{
+    await this.userRepo.update(userId, <Partial<User>>{
       email: `deleted_${user.id}@deleted.invalid`,
       firstName: 'Gelöscht',
       lastName: 'Nutzer',
@@ -136,7 +125,7 @@ export class UsersService {
       emailVerificationToken: null,
       refreshTokenHash: null,
       passwordHash: randomPw,
-    }) as any);
+    } as any);
 
     return { message: 'Konto gelöscht' };
   }

@@ -1,4 +1,4 @@
-import { Controller, Get, Post, Patch, Body, Param, UseGuards } from '@nestjs/common';
+import { Controller, Get, Post, Patch, Delete, Body, Param, UseGuards } from '@nestjs/common';
 import { ApiTags, ApiBearerAuth, ApiOperation } from '@nestjs/swagger';
 import { UsersService } from './users.service';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
@@ -18,6 +18,15 @@ export class UsersController {
   @ApiOperation({ summary: 'Eigenes Profil abrufen' })
   getProfile(@CurrentUser() user: User) {
     return this.usersService.findById(user.id);
+  }
+
+  @Delete('me')
+  @ApiOperation({ summary: 'Eigenes Konto löschen (App-Store-Pflicht)' })
+  deleteOwnAccount(
+    @CurrentUser() user: User,
+    @Body('password') password?: string,
+  ) {
+    return this.usersService.deleteOwnAccount(user.id, password);
   }
 
   @Get('merchant-profile-debug')
